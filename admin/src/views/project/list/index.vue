@@ -21,7 +21,6 @@ import {
   fetchUpdateProject,
   fetchUploadProjectCover,
   type BatchResult,
-  type CoordinateSource,
   type ProjectListItem,
   type ProjectStatus
 } from '@/service/api/project';
@@ -176,9 +175,7 @@ const dialog = reactive({
 });
 
 const formRef = ref<FormInstance>();
-const locationPickerRef = ref<InstanceType<typeof ProjectMapPicker> | null>(null);
-const coordinateSource = ref<CoordinateSource>('none');
-const coordinateAddress = ref('');
+const locationChanged = ref(false);
 
 const COORDINATE_PATTERN = /^-?\d{1,3}(\.\d{1,7})?$/;
 
@@ -295,8 +292,7 @@ function resetForm() {
   form.remark = '';
   form.longitude = '';
   form.latitude = '';
-  coordinateSource.value = 'none';
-  coordinateAddress.value = '';
+  locationChanged.value = false;
   formRef.value?.clearValidate();
 }
 
@@ -333,28 +329,8 @@ async function openEdit(row: ProjectListItem) {
     form.longitude = data.longitude ?? '';
     form.latitude = data.latitude ?? '';
 
-    const hasCoordinates = Boolean(form.longitude && form.latitude);
-    coordinateSource.value = hasCoordinates ? 'hydrate' : 'none';
-    coordinateAddress.value = hasCoordinates ? form.address.trim() : '';
+    dialog.visible = true;
   }
-
-  dialog.visible = true;
-}
-
-/**
- * 地址失焦时自动定位。
- *
- * 地图组件内部会跳过「管理员刚刚手动拖过地图」的情况，
- * 只有点「按地址定位 / 重新定位」才会强制覆盖手动坐标。
- */
-async function onAddressBlur() {
-  if (!form.address.trim()) return;
-  await locationPickerRef.value?.locateByAddress();
-}
-
-function onCoordinateSourceChange(payload: { source: CoordinateSource; address: string }) {
-  coordinateSource.value = payload.source;
-  coordinateAddress.value = payload.address;
 }
 
 async function submitForm() {
@@ -364,8 +340,8 @@ async function submitForm() {
     return;
   }
 
-  const longitude = form.longitude.trim();
-  const latitude = form.latitude.trim();
+  const longitude = locationChanged.value ? form.longitude.trim() : '';
+  const latitude = locationChanged.value ? form.latitude.trim() : '';
 
   if ((longitude && !latitude) || (!longitude && latitude)) {
     ElMessage.warning('经度和纬度必须同时填写');
@@ -380,22 +356,13 @@ async function submitForm() {
     return;
   }
 
-  const addressText = form.address.trim();
-  // 地址改掉后，旧的地理编码 / 回填坐标不再可信：不提交坐标，让后端按新地址重新解析。
-  // manual（拖动 / 手工输入）是管理员明确选择的位置，地址文字变了也照常提交。
-  const staleCoordinates =
-    Boolean(longitude && latitude) &&
-    (coordinateSource.value === 'geocode' || coordinateSource.value === 'hydrate') &&
-    coordinateAddress.value !== addressText;
-  const coordinates: { longitude?: string; latitude?: string } =
-    longitude && latitude && !staleCoordinates ? { longitude, latitude } : {};
-
   dialog.submitting = true;
 
   try {
     const payload = {
       name: form.name.trim(),
-      address: addressText,
+      address: form.address.trim(),
+      autoGeocode: false,
       // 空字符串 = 清除封面（后端转 NULL）；不填也不影响其他字段
       coverUrl: form.coverUrl,
       area: form.area.trim() || undefined,
@@ -403,7 +370,7 @@ async function submitForm() {
       startDate: form.startDate,
       planEndDate: form.planEndDate,
       remark: form.remark.trim() || undefined,
-      ...coordinates
+      ...(longitude && latitude ? { longitude, latitude } : {})
     };
 
     const { data, error } =
@@ -417,11 +384,7 @@ async function submitForm() {
     dialog.visible = false;
 
     if (data?.needsCoordinates) {
-      ElMessage.warning(
-        dialog.mode === 'create'
-          ? '地址未能自动解析坐标，可在编辑项目时用地图选点或手工填写'
-          : '已保存，但地址未解析出坐标，可在编辑项目时用地图选点或手工填写'
-      );
+      ElMessage.warning('项目已保存，尚未设置点位，可在编辑时搜索地点或手工填写坐标');
     }
 
     await load();
@@ -880,19 +843,18 @@ onMounted(async () => {
           <ElInput
             v-model="form.address"
             maxlength="200"
-            placeholder="输入详细地址，失焦后自动定位；也可在下方地图选点"
-            @blur="onAddressBlur"
+            placeholder="输入详细地址，或在下方搜索地点并确认后填入"
           />
         </ElFormItem>
 
         <ElFormItem label="地图定位">
           <ProjectMapPicker
-            ref="locationPickerRef"
+            v-if="dialog.visible"
             v-model:longitude="form.longitude"
             v-model:latitude="form.latitude"
             :address="form.address"
-            :disabled="readOnly"
-            @source-change="onCoordinateSourceChange"
+            :disabled="readOnly || dialog.submitting"
+            @point-change="locationChanged = true"
             @address-suggestion="value => (form.address = value)"
           />
         </ElFormItem>

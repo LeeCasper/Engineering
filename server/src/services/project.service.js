@@ -608,7 +608,7 @@ function maskPhone(phone) {
  * 否则会留下一个「有项目但没有阶段」的空壳 —— 那种项目在 C 端完全没法用，
  * 而且管理员看不出问题出在哪（列表里它看起来很正常）。
  */
-async function createProject(operator, input) {
+async function createProject(operator, { autoGeocode = true, ...input }) {
   const templateId = await resolveTemplateId(input.templateId, operator.tenantId)
   const structure = await stageTemplateModel.findStructure(templateId)
 
@@ -618,11 +618,14 @@ async function createProject(operator, input) {
   }
 
   // 地图选点坐标优先：管理员已经在地图上确认过的位置，不再让地址解析覆盖。
-  // 没有手工坐标时才走原有地理编码；失败不阻断建档（AC-AD54）。
+  // 旧客户端保留地址解析；确认选点表单可只保存地址，稍后再补点位。
   const hasManualCoordinates = input.longitude !== undefined && input.latitude !== undefined
-  const coordinates = hasManualCoordinates
-    ? { longitude: input.longitude, latitude: input.latitude }
-    : await mapService.geocode(input.address)
+  let coordinates = null
+  if (hasManualCoordinates) {
+    coordinates = { longitude: input.longitude, latitude: input.latitude }
+  } else if (autoGeocode) {
+    coordinates = await mapService.geocode(input.address)
+  }
   const coordinateSource = hasManualCoordinates ? 'manual' : coordinates ? 'geocode' : 'none'
 
   // B-2.3：同一管理员下重名时告警，但**允许保存** —— 返回 warning 而不是抛错
@@ -723,25 +726,25 @@ async function resolveTemplateId(templateId, tenantId) {
 }
 
 /** 编辑项目（B-2.3 的编辑）。归档项目只读（AC-AD25） */
-async function updateProject(operator, projectId, input) {
+async function updateProject(operator, projectId, { autoGeocode = true, ...input }) {
   const project = await projectAccess.load(operator, projectId, { requireWritable: true })
 
-  const addressChanged = input.address !== undefined && input.address !== project.address
+  const shouldGeocode = autoGeocode && input.address !== undefined && input.address !== project.address
   const hasManualCoordinates = input.longitude !== undefined && input.latitude !== undefined
 
   // 坐标来源优先级：
   //   1. 地图选点 / 手工坐标 —— 管理员明确确认过，地址同时改也不重新解析；
-  //   2. 地址变更 —— 沿用既有地理编码，失败时清空旧坐标（AC-N10）；
+  //   2. 旧客户端改地址时沿用既有地理编码，失败时清空旧坐标（AC-N10）；
   //   3. 都不涉及 —— 坐标保持原值。
   let coordinates = null
   if (hasManualCoordinates) {
     coordinates = { longitude: input.longitude, latitude: input.latitude }
-  } else if (addressChanged) {
+  } else if (shouldGeocode) {
     coordinates = await mapService.geocode(input.address)
   }
 
   const coordinatePatch = {}
-  if (hasManualCoordinates || addressChanged) {
+  if (hasManualCoordinates || shouldGeocode) {
     coordinatePatch.longitude = coordinates ? coordinates.longitude : null
     coordinatePatch.latitude = coordinates ? coordinates.latitude : null
     coordinatePatch.geocodedAt = coordinates ? datetime.format() : null
@@ -751,7 +754,7 @@ async function updateProject(operator, projectId, input) {
 
   const coordinateSource = hasManualCoordinates
     ? 'manual'
-    : addressChanged
+    : shouldGeocode
       ? (coordinates ? 'geocode' : 'none')
       : 'unchanged'
 
@@ -761,13 +764,13 @@ async function updateProject(operator, projectId, input) {
   // 地址变更会连带改变坐标，因此这里显式把坐标加入审计键；
   // 否则「改地址导致坐标被清空」这件事在日志里看不到。
   const auditKeys = Object.keys(input)
-  if (hasManualCoordinates || addressChanged) {
+  if (hasManualCoordinates || shouldGeocode) {
     for (const key of ['longitude', 'latitude']) {
       if (!auditKeys.includes(key)) auditKeys.push(key)
     }
   }
   const auditAfter =
-    hasManualCoordinates || addressChanged
+    hasManualCoordinates || shouldGeocode
       ? { ...input, longitude: coordinatePatch.longitude, latitude: coordinatePatch.latitude }
       : input
 
@@ -791,7 +794,7 @@ async function updateProject(operator, projectId, input) {
 
   let needsCoordinates
   if (hasManualCoordinates) needsCoordinates = false
-  else if (addressChanged) needsCoordinates = !coordinates
+  else if (shouldGeocode) needsCoordinates = !coordinates
   else needsCoordinates = !projectHasCoordinates
 
   return { id: projectId, needsCoordinates, coordinateSource }

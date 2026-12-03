@@ -479,6 +479,25 @@ describe('地图坐标直传与更新', () => {
     })
   }
 
+  it('确认选点模式下允许暂存地址，后补点位，只改房号保留旧坐标', async () => {
+    const { token } = await superAdmin()
+    const templateId = await fixtures.createTemplate()
+    const geocode = vi.spyOn(mapService, 'geocode').mockResolvedValue({ longitude: '1', latitude: '2' })
+    const created = await createWithCoordinates(token, templateId, { autoGeocode: false })
+    expect(created.status).toBe(200)
+    expect(created.body.data.needsCoordinates).toBe(true)
+    const url = `/admin/projects/${created.body.data.id}`
+    const point = { longitude: '121.4752130', latitude: '31.2288270' }
+    const address = '上海市黄浦区人民大道185号'
+    const confirmed = await request.authed('put', url, token).send({ address, ...point, autoGeocode: false })
+    expect(confirmed.body.data.needsCoordinates).toBe(false)
+    const edited = await request.authed('put', url, token).send({ address: address + '201室', autoGeocode: false })
+    expect(edited.body.data.coordinateSource).toBe('unchanged')
+    const detail = await request.authed('get', url, token)
+    expect(detail.body.data).toMatchObject({ address: address + '201室', ...point })
+    expect(geocode).not.toHaveBeenCalled()
+  })
+
   it('创建时直传坐标：跳过地理编码，按字符串原样保存', async () => {
     const { token } = await superAdmin()
     const templateId = await fixtures.createTemplate()

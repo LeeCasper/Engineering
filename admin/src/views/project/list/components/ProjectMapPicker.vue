@@ -2,14 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
-  fetchAdminMapGeocode,
+  fetchAdminMapPlaces,
   fetchAdminMapReverseGeocode,
   fetchAdminMapStatic,
+  type MapPlace,
   type MapStaticResult
 } from '@/service/api/map';
 import { moveCenterByPixels, toCoordinateString } from '@/utils/map-projection';
-
-type CoordinateSource = 'none' | 'hydrate' | 'geocode' | 'manual';
 
 interface Props {
   address: string;
@@ -26,13 +25,10 @@ const longitude = defineModel<string>('longitude', { default: '' });
 const latitude = defineModel<string>('latitude', { default: '' });
 
 const emit = defineEmits<{
-  (e: 'source-change', payload: { source: CoordinateSource; address: string }): void;
+  (e: 'point-change'): void;
   (e: 'address-suggestion', value: string): void;
 }>();
 
-// 必须在下面的 source / locatedAddress 初始化之前声明：
-// 那两行会调用 hasCoords()，而 hasCoords → isValidCoordinate 会读取这个常量。
-// const 在声明前处于 TDZ，会直接抛 "Cannot access before initialization"。
 const COORDINATE_PATTERN = /^-?\d{1,3}(\.\d{1,7})?$/;
 
 const viewportRef = ref<HTMLElement | null>(null);
@@ -40,10 +36,15 @@ const preview = ref<MapStaticResult | null>(null);
 const previewError = ref('');
 const imageFailed = ref(false);
 const loading = ref(false);
-const locating = ref(false);
+const searchInput = ref('');
+const keyword = computed(() => searchInput.value.trim() || props.address.trim());
+const places = ref<MapPlace[]>([]);
+const searchMessage = ref('');
+const searching = ref(false);
+let searchSeq = 0;
+let pointRevision = 0;
 const fillingAddress = ref(false);
 const zoom = ref(16);
-const source = ref<CoordinateSource>(hasCoords() ? 'hydrate' : 'none');
 const locatedAddress = ref(hasCoords() ? props.address.trim() : '');
 
 const manualOpen = ref(false);
@@ -102,25 +103,13 @@ function resetPreview() {
   loading.value = false;
 }
 
-function emitSource(nextSource: CoordinateSource, address: string) {
-  source.value = nextSource;
-  locatedAddress.value = address;
-  emit('source-change', { source: nextSource, address });
-}
-
-function applyCoords(lng: string, lat: string, nextSource: CoordinateSource, address: string) {
+function applyCoords(lng: string, lat: string, address: string) {
+  pointRevision += 1;
   longitude.value = toCoordinateString(Number(lng));
   latitude.value = toCoordinateString(Number(lat));
-  emitSource(nextSource, String(address || '').trim());
-}
-
-function clearCoords() {
-  resetPreview();
-  longitude.value = '';
-  latitude.value = '';
-  drag.dx = 0;
-  drag.dy = 0;
-  emitSource('none', '');
+  locatedAddress.value = address.trim();
+  emit('point-change');
+  resetSearch();
 }
 
 async function mapSize() {
@@ -175,55 +164,58 @@ async function loadPreview() {
   }
 }
 
-async function locateByAddress(address = props.address, force = false) {
-  const text = String(address || '').trim();
-  if (!text) {
-    ElMessage.warning('请先输入项目地址');
-    return false;
-  }
-  // 地址失焦时不要覆盖管理员刚刚在地图上手动选择的位置，也不要对已经
-  // 按同一地址解析过的坐标重复请求；只有明确点「按地址定位 / 重新定位」
-  // 才强制用地址重新解析。
-  if (!force) {
-    if (source.value === 'manual') return false;
-    if (
-      (source.value === 'geocode' || source.value === 'hydrate') &&
-      text === locatedAddress.value
-    ) {
-      return false;
-    }
-  }
-  if (locating.value) return false;
+function resetSearch() {
+  searchSeq += 1;
+  places.value = [];
+  searchMessage.value = '';
+  searching.value = false;
+}
 
-  locating.value = true;
+watch(keyword, resetSearch, { flush: 'sync' });
+
+async function searchPlaces() {
+  if (!keyword.value || props.disabled || searching.value) return;
+  resetSearch();
+  const seq = searchSeq;
+  searching.value = true;
+  const unavailable = '地点搜索暂不可用，请重试或手工输入 GCJ-02 坐标';
   try {
-    const { data, error } = await fetchAdminMapGeocode(text);
-    if (error) {
-      ElMessage.warning('地址定位失败，请稍后重试或手工填写坐标');
-      return false;
+    const { data, error } = await fetchAdminMapPlaces(keyword.value);
+    if (seq !== searchSeq) return;
+    if (error || !data?.available) {
+      searchMessage.value = unavailable;
+      return;
     }
-
-    if (!data?.found || !data.longitude || !data.latitude) {
-      // 新地址解析失败时，如果现有坐标来自地址解析 / 回填，就不要继续保留旧坐标
-      if (source.value !== 'manual') clearCoords();
-      ElMessage.warning(
-        data?.reason === 'unavailable'
-          ? '地图服务暂时不可用，请手工填写坐标'
-          : '没有找到该地址对应的坐标，请拖动地图选点或手工填写'
-      );
-      return false;
-    }
-
-    applyCoords(data.longitude, data.latitude, 'geocode', text);
-    return true;
+    places.value = data.places;
+    if (!places.value.length) searchMessage.value = '未找到匹配地点，请补充城市、街道或门牌号后重试';
+  } catch {
+    if (seq === searchSeq) searchMessage.value = unavailable;
   } finally {
-    locating.value = false;
+    if (seq === searchSeq) searching.value = false;
   }
+}
+
+function onSearchEnter(event: Event) {
+  if (!(event instanceof KeyboardEvent) || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void searchPlaces();
+}
+
+function confirmPlace(place: MapPlace) {
+  if (props.disabled) return;
+  applyCoords(place.longitude, place.latitude, place.address);
+  emit('address-suggestion', place.address);
+  manualOpen.value = false;
+  manualError.value = '';
+  searchInput.value = '';
+  ElMessage.success(`已使用「${place.name}」的位置`);
 }
 
 async function fillAddress() {
   if (!hasCoords() || fillingAddress.value) return;
 
+  const revision = pointRevision;
+  const originalAddress = props.address;
   fillingAddress.value = true;
   try {
     const { data, error } = await fetchAdminMapReverseGeocode({
@@ -231,13 +223,14 @@ async function fillAddress() {
       latitude: latitude.value
     });
 
+    if (revision !== pointRevision || originalAddress !== props.address || props.disabled) return;
     if (error || !data?.found || !data.address) {
       ElMessage.warning('没有反查到可读地址，请手工填写');
       return;
     }
 
     const address = data.address.trim();
-    emitSource(source.value, address);
+    locatedAddress.value = address;
     emit('address-suggestion', address);
     ElMessage.success('已填入地图位置对应的地址');
   } finally {
@@ -288,7 +281,6 @@ function onPointerUp(event: PointerEvent) {
   applyCoords(
     toCoordinateString(center.longitude),
     toCoordinateString(center.latitude),
-    'manual',
     props.address
   );
 }
@@ -350,7 +342,7 @@ function applyManual() {
 
   manualError.value = '';
   manualOpen.value = false;
-  applyCoords(lng, lat, 'manual', props.address);
+  applyCoords(lng, lat, props.address);
 }
 
 function onImageError() {
@@ -412,30 +404,45 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  searchSeq += 1;
+  pointRevision += 1;
+  previewSeq += 1;
   resizeObserver?.disconnect();
   if (resizeTimer) clearTimeout(resizeTimer);
 });
-
-defineExpose({ locateByAddress, clear: clearCoords });
 </script>
 
 <template>
   <div class="map-picker">
-    <div v-if="!hasValidCoords && !preview" class="map-empty">
-      <div class="map-empty-title">还没有设置项目位置</div>
-      <div class="map-empty-desc">输入项目地址后点击「按地址定位」，或直接手工填写经纬度。</div>
-      <div class="map-actions">
-        <ElButton
-          size="small"
-          type="primary"
-          :loading="locating"
-          :disabled="disabled"
-          @click="locateByAddress(address, true)"
-        >
-          按地址定位
-        </ElButton>
-        <ElButton size="small" text :disabled="disabled" @click="toggleManual">手工输入坐标</ElButton>
-      </div>
+    <div class="place-search">
+      <ElInput
+        v-model="searchInput"
+        clearable
+        maxlength="200"
+        aria-label="搜索地址或地点"
+        :placeholder="address.trim() || '输入城市、地址或地点名称'"
+        :disabled="disabled"
+        @keydown.enter="onSearchEnter"
+      />
+      <ElButton type="primary" :disabled="disabled || !keyword" :loading="searching" @click="searchPlaces">
+        搜索地点
+      </ElButton>
+    </div>
+    <p v-if="searchMessage" class="map-tip" role="status">{{ searchMessage }}</p>
+    <ul v-if="places.length" class="place-results" aria-label="候选地点">
+      <li v-for="(place, index) in places" :key="index" class="place-result">
+        <div>
+          <strong>{{ place.name }}</strong>
+          <div class="place-address">{{ place.address }}</div>
+        </div>
+        <ElButton size="small" :disabled="disabled" @click="confirmPlace(place)">确认使用</ElButton>
+      </li>
+    </ul>
+
+    <div v-if="!hasValidCoords" class="map-empty">
+      <div class="map-empty-title">尚未设置项目位置</div>
+      <div class="map-empty-desc">确认候选地点后会填入地址和坐标，也可先保存地址。</div>
+      <ElButton size="small" text :disabled="disabled" @click="toggleManual">手工输入坐标</ElButton>
     </div>
 
     <div v-else class="map-layout">
@@ -475,14 +482,6 @@ defineExpose({ locateByAddress, clear: clearCoords });
           <ElButton size="small" :disabled="disabled || loading || zoom <= 10" @click="zoomOut">−</ElButton>
           <span class="map-zoom">{{ zoom }}</span>
           <ElButton size="small" :disabled="disabled || loading || zoom >= 17" @click="zoomIn">+</ElButton>
-          <ElButton
-            size="small"
-            :loading="locating"
-            :disabled="disabled"
-            @click="locateByAddress(address, true)"
-          >
-            重新定位
-          </ElButton>
         </div>
       </div>
 
@@ -507,7 +506,7 @@ defineExpose({ locateByAddress, clear: clearCoords });
       type="warning"
       :closable="false"
       show-icon
-      title="地址已修改，建议重新按地址定位或确认地图位置"
+      title="地址文字已修改，保存会保留当前点位。如需移动，请重新搜索并确认。"
     />
 
     <div v-if="manualOpen" class="manual-coords">
@@ -534,6 +533,38 @@ defineExpose({ locateByAddress, clear: clearCoords });
 <style scoped>
 .map-picker {
   width: 100%;
+}
+
+.place-search,
+.place-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.place-search {
+  margin-bottom: 8px;
+}
+
+.place-results {
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.place-result {
+  justify-content: space-between;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--el-border-color-light);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.place-address {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
 }
 
 .map-empty {

@@ -56,6 +56,32 @@ describe('地图接口鉴权', () => {
   })
 })
 
+describe('GET /admin/maps/places', () => {
+  it('需要登录，并校验关键词为空或超长', async () => {
+    const url = '/admin/maps/places'
+    expect((await request.get(url)).status).toBe(401)
+    const { token } = await tenantOwner()
+    for (const keyword of ['  ', 'a'.repeat(201)]) {
+      expect((await request.authed('get', url, token).query({ keyword })).status).toBe(400)
+    }
+  })
+
+  it('搜索成功返回候选，空结果与服务商不可用返回不同状态', async () => {
+    const { token } = await tenantOwner()
+    const place = { name: '人民广场', address: '上海市人民大道185号', longitude: '121.4752130', latitude: '31.2288270' }
+    const search = vi.spyOn(mapService, 'searchPlaces')
+      .mockResolvedValueOnce([place])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new mapService.MapUnavailableError('地图不可用'))
+    for (const expected of [{ available: true, places: [place] }, { available: true, places: [] }, { available: false, places: [] }]) {
+      const res = await request.authed('get', '/admin/maps/places', token).query({ keyword: '  人民广场  ' })
+      expect(res.status).toBe(200)
+      expect(res.body.data).toEqual(expected)
+    }
+    expect(search).toHaveBeenCalledWith('人民广场')
+  })
+})
+
 describe('GET /admin/maps/geocode', () => {
   it('地址为空或过长时返回 400', async () => {
     const { token } = await tenantOwner()

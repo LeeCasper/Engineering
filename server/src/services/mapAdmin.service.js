@@ -104,6 +104,16 @@ async function geocodeAddress(address) {
   }
 }
 
+/** 空列表表示搜索成功但无匹配，unavailable 表示服务故障或未配置。 */
+async function searchPlaces(keyword) {
+  try {
+    return { available: true, places: await mapService.searchPlaces(keyword) }
+  } catch (err) {
+    if (!(err instanceof mapService.MapUnavailableError)) throw err
+    return { available: false, places: [] }
+  }
+}
+
 /** 坐标 → 文字地址（地图选点后「填入地址」） */
 async function reverseGeocode({ longitude, latitude }) {
   const lng = formatCoordinate(longitude)
@@ -178,6 +188,7 @@ async function staticMapPreview({ longitude, latitude, zoom, width, height, scal
 
 module.exports = {
   geocodeAddress,
+  searchPlaces,
   reverseGeocode,
   staticMapPreview,
   /** 仅测试使用：清空进程内缓存，避免用例之间互相命中 */

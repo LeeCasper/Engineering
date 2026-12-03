@@ -16,6 +16,10 @@ const geocodeQuerySchema = z.object({
   address: z.string().trim().min(1, '请输入地址').max(200, '地址不超过 200 字'),
 })
 
+const searchQuerySchema = z.object({
+  keyword: z.string().trim().min(1, '请输入地址或地点').max(200, '搜索词不超过 200 字'),
+})
+
 const reverseQuerySchema = z.object({
   longitude: coordinateField('经度', -180, 180),
   latitude: coordinateField('纬度', -90, 90),
@@ -36,6 +40,11 @@ const staticQuerySchema = z
     path: ['width'],
   })
 
+async function searchPlaces(req, res) {
+  const { keyword } = validate(searchQuerySchema, req.query)
+  res.ok(await mapAdminService.searchPlaces(keyword))
+}
+
 /** GET /admin/maps/geocode */
 async function geocode(req, res) {
   const query = validate(geocodeQuerySchema, req.query)
@@ -54,4 +63,4 @@ async function staticMap(req, res) {
   res.ok(await mapAdminService.staticMapPreview(query))
 }
 
-module.exports = { geocode, reverseGeocode, staticMap }
+module.exports = { searchPlaces, geocode, reverseGeocode, staticMap }

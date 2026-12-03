@@ -65,6 +65,7 @@ const createSchema = refineCoordinatePair(
       templateId: z.number().int().positive().optional(),
       remark: z.string().trim().max(500, '备注不超过 500 字').optional(),
       coverUrl: coverUrlField.optional(),
+      autoGeocode: z.boolean().optional(),
       // 地图选点结果。与 address 同时存在时，服务层直接用坐标，不再地理编码。
       longitude: coordinateField('经度', -180, 180).optional(),
       latitude: coordinateField('纬度', -90, 90).optional(),
@@ -88,11 +89,12 @@ const updateSchema = refineCoordinatePair(
       remark: z.string().trim().max(500).optional(),
       // 传空字符串表示清除封面；不传表示本次不改
       coverUrl: coverUrlField.optional(),
+      autoGeocode: z.boolean().optional(),
       // 允许只改坐标（不传 address）；两者必须同时出现或同时省略
       longitude: coordinateField('经度', -180, 180).optional(),
       latitude: coordinateField('纬度', -90, 90).optional(),
     })
-    .refine((data) => Object.keys(data).length > 0, '没有需要更新的字段')
+    .refine((data) => Object.keys(data).some((key) => key !== 'autoGeocode'), '没有需要更新的字段')
 )
 
 const coordinatesSchema = z.object({

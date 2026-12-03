@@ -23,6 +23,10 @@ const https = require('node:https')
 const config = require('../../config')
 const logger = require('../utils/logger')
 
+const AMAP_PLACE_URL = 'https://restapi.amap.com/v3/assistant/inputtips'
+const TENCENT_PLACE_URL = 'https://apis.map.qq.com/ws/place/v1/suggestion'
+// auto 模式最多串行查询两家，控制在管理端 10 秒请求超时内。
+const PLACE_SEARCH_TIMEOUT_MS = 4000
 const AMAP_GEOCODE_URL = 'https://restapi.amap.com/v3/geocode/geo'
 const AMAP_REGEO_URL = 'https://restapi.amap.com/v3/geocode/regeo'
 const AMAP_DRIVING_URL = 'https://restapi.amap.com/v3/direction/driving'
@@ -124,7 +128,13 @@ async function fetchBinary(url, params, timeoutMs = REQUEST_TIMEOUT_MS) {
 /** 解析高德返回的 "lng,lat"。非法值返回 null，避免把 NaN 落库 */
 function parseAmapLocation(location) {
   if (!location || typeof location !== 'string') return null
-  const [lngRaw, latRaw] = location.split(',')
+  const parts = location.split(',')
+  return parts.length === 2 ? parseCoordinates(parts[0], parts[1]) : null
+}
+
+function parseCoordinates(lngRaw, latRaw) {
+  const isNumeric = (value) => typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')
+  if (!isNumeric(lngRaw) || !isNumeric(latRaw)) return null
   const lng = Number(lngRaw)
   const lat = Number(latRaw)
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null
@@ -136,6 +146,52 @@ function parseAmapLocation(location) {
 function normalizeAddressText(value) {
   if (Array.isArray(value)) return value.filter(Boolean).join('').trim()
   return String(value || '').trim()
+}
+
+// 两家服务都返回 GCJ-02。高德为「经度,纬度」，腾讯为具名的 lng / lat。
+function placeCandidate(name, address, coords) {
+  const title = normalizeAddressText(name)
+  if (!title || !address || !coords || Math.abs(Number(coords.latitude)) > MERCATOR_MAX_LAT) return null
+  return { name: title, address, ...coords }
+}
+
+async function searchAmapPlaces(keyword, key) {
+  const data = await fetchJson(AMAP_PLACE_URL, { keywords: keyword, key }, PLACE_SEARCH_TIMEOUT_MS)
+  if (String(data?.status) !== '1' || !Array.isArray(data.tips)) throw new MapUnavailableError('高德地点搜索不可用')
+  return data.tips.map((tip) => {
+    const district = normalizeAddressText(tip?.district)
+    const street = normalizeAddressText(tip?.address) || normalizeAddressText(tip?.name)
+    const address = street.startsWith(district) ? street : district + street
+    return placeCandidate(tip?.name, address, parseAmapLocation(tip?.location))
+  }).filter(Boolean)
+}
+
+async function searchTencentPlaces(keyword, key) {
+  const data = await fetchJson(TENCENT_PLACE_URL, { keyword, key }, PLACE_SEARCH_TIMEOUT_MS)
+  if (data?.status !== 0 || !Array.isArray(data.data)) throw new MapUnavailableError('腾讯地点搜索不可用')
+  return data.data.map((poi) => placeCandidate(
+    poi?.title,
+    normalizeAddressText(poi?.address),
+    parseCoordinates(poi?.location?.lng, poi?.location?.lat)
+  )).filter(Boolean)
+}
+
+async function searchPlaces(keyword, { provider, amapKey, tencentKey } = config.map) {
+  const providers = []
+  if (amapKey && provider !== 'tencent') providers.push([searchAmapPlaces, amapKey])
+  if (tencentKey && provider !== 'amap') providers.push([searchTencentPlaces, tencentKey])
+  let hadEmptyResult = false
+  for (const [search, key] of providers) {
+    try {
+      const places = await search(keyword, key)
+      if (places.length) return places.slice(0, 10)
+      hadEmptyResult = true
+    } catch {
+      logger.warn('地点搜索服务不可用', { provider: search === searchAmapPlaces ? 'amap' : 'tencent' })
+    }
+  }
+  if (hadEmptyResult) return []
+  throw new MapUnavailableError('地点搜索暂不可用')
 }
 
 /** 高德逆地理编码响应 → 文字地址；失败返回 null */
@@ -553,6 +609,7 @@ async function drivingRoute(from, to) {
 
 module.exports = {
   MapUnavailableError,
+  searchPlaces,
   geocode,
   reverseGeocode,
   drivingRoute,

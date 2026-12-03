@@ -162,6 +162,8 @@ export interface CreateProjectInput {
   remark?: string;
   /** 封面绝对地址；传空字符串表示清除（编辑时） */
   coverUrl?: string;
+  /** false 表示只采用明确选定的点位，保存地址时不重新解析 */
+  autoGeocode?: boolean;
   /** 地图选点结果（GCJ-02，7 位小数字符串）；必须成对出现 */
   longitude?: string;
   latitude?: string;

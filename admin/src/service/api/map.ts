@@ -12,6 +12,19 @@ export interface MapCoordinate {
   latitude: string;
 }
 
+export interface MapPlace extends MapCoordinate {
+  name: string;
+  address: string;
+}
+
+export function fetchAdminMapPlaces(keyword: string) {
+  return request<{ available: boolean; places: MapPlace[] }>({
+    url: '/admin/maps/places',
+    method: 'get',
+    params: { keyword }
+  });
+}
+
 export interface MapGeocodeResult {
   found: boolean;
   reason?: 'not_found' | 'unavailable';

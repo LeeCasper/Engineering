@@ -21,6 +21,7 @@ router.use((req, res, next) => {
   next()
 })
 
+router.get('/places', asyncHandler(controller.searchPlaces))
 router.get('/geocode', asyncHandler(controller.geocode))
 router.get('/reverse-geocode', asyncHandler(controller.reverseGeocode))
 router.get('/static', asyncHandler(controller.staticMap))

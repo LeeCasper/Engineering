@@ -11,6 +11,7 @@
 const {
   decodeAmapPolyline,
   parseAmapLocation,
+  searchPlaces,
   parseAmapRegeo,
   parseTencentRegeo,
   staticMapBounds,
@@ -31,6 +32,56 @@ describe('parseAmapLocation', () => {
     expect(parseAmapLocation('abc,def')).toBeNull()
     expect(parseAmapLocation('181,31')).toBeNull()
     expect(parseAmapLocation('121,91')).toBeNull()
+  })
+})
+
+describe('在线地点搜索', () => {
+  const { EventEmitter } = require('node:events')
+  const { Readable } = require('node:stream')
+  const https = require('node:https')
+  const amap = { provider: 'amap', amapKey: 'amap-test' }
+  const both = { provider: 'auto', amapKey: 'amap-test', tencentKey: 'tencent-test' }
+
+  function respond(...responses) {
+    return vi.spyOn(https, 'get').mockImplementation((_url, _options, callback) => {
+      const res = Readable.from([Buffer.from(JSON.stringify(responses.shift()))])
+      res.statusCode = 200
+      res.headers = {}
+      callback(res)
+      return new EventEmitter()
+    })
+  }
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('按顺序保留同名地点及详细地址，去除空坐标，保持经纬度顺序和七位精度', async () => {
+    const tip = { name: '人民广场', district: '上海市黄浦区', address: '人民大道185号', location: '121.475213,31.228827' }
+    respond({ status: '1', tips: [tip, { ...tip, address: '上海市黄浦区东门', location: '121.4,31.2' },
+      ...['', ',', ' ,31', '121,', '121,91', '121,31,42'].map(location => ({ ...tip, location }))] })
+    expect(await searchPlaces('人民广场', amap)).toEqual([
+      { name: '人民广场', address: '上海市黄浦区人民大道185号', longitude: '121.4752130', latitude: '31.2288270' },
+      { name: '人民广场', address: '上海市黄浦区东门', longitude: '121.4000000', latitude: '31.2000000' },
+    ])
+  })
+
+  it('高德故障时走腾讯，读取具名的 lng / lat', async () => {
+    const get = respond({ status: '0' }, { status: 0, data: [
+      { title: '人民广场', address: '上海市黄浦区人民大道185号', location: { lat: 31.228827, lng: 121.475213 } },
+    ] })
+    expect(await searchPlaces('人民广场', both)).toEqual([
+      { name: '人民广场', address: '上海市黄浦区人民大道185号', longitude: '121.4752130', latitude: '31.2288270' },
+    ])
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('腾讯单独配置时只查腾讯，区分正常空结果与服务不可用', async () => {
+    const tencent = { ...both, provider: 'tencent' }
+    const get = respond({ status: 0, data: [] }, { status: 121 })
+    expect(await searchPlaces('空结果', tencent)).toEqual([])
+    expect(new URL(get.mock.calls[0][0]).hostname).toBe('apis.map.qq.com')
+    await expect(searchPlaces('配额不足', tencent)).rejects.toThrow('地点搜索暂不可用')
+    await expect(searchPlaces('未配置', { ...tencent, tencentKey: '' })).rejects.toThrow('地点搜索暂不可用')
+    expect(get).toHaveBeenCalledTimes(2)
   })
 })
 
