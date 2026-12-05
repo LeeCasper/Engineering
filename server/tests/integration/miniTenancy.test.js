@@ -397,9 +397,10 @@ describe('P5 · 提醒去重键按项目隔离', () => {
 // ─────────────────────────────────────────────────────────────
 
 describe('P5 · 定时任务按每个项目所属租户的配置判定', () => {
-  it('未汇报提醒：A 租户 1 天、B 租户 5 天，只提醒 A', async () => {
+  it('未汇报提醒：A 租户 1 天、B 租户 5 天，只提醒已到期的 A', async () => {
     const n = nextSeq()
     const tenantB = await fixtures.createTenant({ name: `提醒 B ${n}`, code: `p5-job-b-${n}` })
+    await db.query('UPDATE tenant SET expires_at = DATE_SUB(NOW(), INTERVAL 1 DAY) WHERE id = 1')
     const projA = await mini.createProject({ tenantId: 1, name: `提醒 A 项目 ${n}` })
     const projB = await mini.createProject({ tenantId: tenantB, name: `提醒 B 项目 ${n}` })
 
@@ -457,9 +458,10 @@ describe('P5 · 定时任务按每个项目所属租户的配置判定', () => {
     expect(await db.count('FROM notification', [])).toBe(0)
   })
 
-  it('验收超时提醒：A 租户 5 小时、B 租户 48 小时，只提醒 A 的监理', async () => {
+  it('验收超时提醒：A 租户 5 小时、B 租户 48 小时，只提醒已到期的 A 的监理', async () => {
     const n = nextSeq()
     const tenantB = await fixtures.createTenant({ name: `超时 B ${n}`, code: `p5-timeout-b-${n}` })
+    await db.query('UPDATE tenant SET expires_at = DATE_SUB(NOW(), INTERVAL 1 DAY) WHERE id = 1')
     const projA = await mini.createProject({ tenantId: 1, name: `超时 A 项目 ${n}` })
     const projB = await mini.createProject({ tenantId: tenantB, name: `超时 B 项目 ${n}` })
 

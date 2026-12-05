@@ -17,7 +17,6 @@ const sessions = require('../services/session.service')
 const platformAccessService = require('../services/platformAccess.service')
 const adminUserModel = require('../models/adminUser.model')
 const tenantModel = require('../models/tenant.model')
-const datetime = require('../utils/datetime')
 const { userRateLimit } = require('./rateLimit')
 
 /** 平台持授权进入租户时，这些方法一律拒绝（只读窗口） */
@@ -63,7 +62,7 @@ async function requireAdmin(req, res, next) {
     if (admin.status !== 'active') throw AppError.forbidden('账号已被禁用')
 
     // ── 租户状态检查（M13）──
-    // 账号本身正常，但所属租户被停用或已到期时，后台一律拒绝。
+    // 账号本身正常，但所属租户被停用时，后台一律拒绝。
     // 顺序刻意放在密码校验与账号状态之后：先确认「你是这个账号」，
     // 再告诉他「你们公司停用了」，避免用响应差异探测租户状态。
     let tenantName = null
@@ -72,9 +71,6 @@ async function requireAdmin(req, res, next) {
       const tenant = await tenantModel.findById(admin.tenant_id)
       if (!tenant) throw AppError.forbidden('租户不存在或已退租')
       if (tenant.status !== 'active') throw AppError.forbidden('租户已停用，请联系服务商')
-      if (tenant.expires_at && datetime.parse(tenant.expires_at).valueOf() < Date.now()) {
-        throw AppError.forbidden('租户服务已到期，请联系服务商续费')
-      }
       tenantName = tenant.name
       tenantCode = tenant.code
     }

@@ -753,7 +753,7 @@ describe('P1 · 平台账号：默认看不到任何租户业务数据', () => {
 // 租户状态：停用与到期
 // ─────────────────────────────────────────────────────────────
 
-describe('P1 · 租户停用与到期：后台登录与已有 token 都失效', () => {
+describe('P1 · 租户状态与后台登录', () => {
   it('停用后不能登录', async () => {
     const tenantId = await fixtures.createTenant({ name: '停用租户', status: 'suspended' })
     const admin = await auth.createAdmin({
@@ -784,7 +784,7 @@ describe('P1 · 租户停用与到期：后台登录与已有 token 都失效', 
     expect(res.body.message).toContain('租户已停用')
   })
 
-  it('到期的租户同样不能登录', async () => {
+  it('到期的活跃租户可正常登录', async () => {
     const tenantId = await fixtures.createTenant({ name: '过期租户', code: `expired-${nextSeq()}` })
     await db.query('UPDATE tenant SET expires_at = ? WHERE id = ?', ['2020-01-01 00:00:00', tenantId])
 
@@ -795,8 +795,8 @@ describe('P1 · 租户停用与到期：后台登录与已有 token 都失效', 
     })
 
     const res = await auth.login(admin.username, admin.plainPassword)
-    expect(res.status).toBe(403)
-    expect(res.body.message).toContain('到期')
+    expect(res.status).toBe(200)
+    expect(res.token).toBeTruthy()
   })
 })
 

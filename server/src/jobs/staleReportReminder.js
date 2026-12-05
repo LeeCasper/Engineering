@@ -54,8 +54,7 @@ async function runOnce({ now = datetime.now() } = {}) {
        FROM project p
        JOIN tenant t ON t.id = p.tenant_id AND t.deleted_at IS NULL
       WHERE p.status = 'building' AND p.deleted_at IS NULL
-        AND t.status = 'active'
-        AND (t.expires_at IS NULL OR t.expires_at > NOW())`
+        AND t.status = 'active'`
   )
 
   let reminded = 0

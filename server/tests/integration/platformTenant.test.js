@@ -10,8 +10,7 @@
  *
  * 另外两条是 SaaS 的商业模式边界：
  *   - **配额**：项目数/账号数到上限必须拒绝，且并发下不能突破；
- *   - **停用/到期**：后台登录立即失效，C 端只读 —— 这是「欠费还能继续用」
- *     与「数据被锁死」之间的那条线。
+ *   - **租户状态**：停用后后台拒绝访问、C 端只读；到期只限制建新项目。
  */
 
 const db = require('../../src/db/pool')
@@ -379,7 +378,7 @@ describe('P3 · 配额：到上限即拒绝，且不能靠并发突破', () => {
 // 状态：停用 / 恢复 / 退租 / 到期
 // ─────────────────────────────────────────────────────────────
 
-describe('P3 · 停用与到期：后台失效、C 端只读', () => {
+describe('P3 · 停用、到期与续期', () => {
   it('停用后 owner 不能登录，已签发的 token 下一次请求即被拒；恢复后可用', async () => {
     const platform = await loginPlatform()
     const n = nextSeq()
@@ -431,24 +430,40 @@ describe('P3 · 停用与到期：后台失效、C 端只读', () => {
     expect(resume.body.message).toContain('已退租')
   })
 
-  it('到期后后台登录被拒，已有 token 也立即失效', async () => {
+  it('到期保留登录与存量项目操作，续期后恢复建档', async () => {
     const platform = await loginPlatform()
-    const n = nextSeq()
-    const provisioned = await provision(platform.token, n)
+    const provisioned = await provision(platform.token, nextSeq(), { maxProjects: 0 })
     const owner = await loginOwner(provisioned)
+    const project = {
+      name: '到期前的项目',
+      address: '上海市某路 1 号',
+      contractAmount: '100000.00',
+      startDate: '2026-01-01',
+      planEndDate: '2026-06-01',
+    }
+    const created = await request.authed('post', '/admin/projects', owner.token).send(project).expect(200)
+    const id = created.body.data.id
+    const member = await mini.login(`expired-member-${nextSeq()}`)
+    await mini.addMember({ projectId: id, userId: member.userId, role: 'owner' })
 
-    await request
-      .authed('put', `/admin/platform/tenants/${provisioned.tenantId}`, platform.token)
-      .send({ expiresAt: '2020-01-01' })
-      .expect(200)
+    const termsUrl = `/admin/platform/tenants/${provisioned.tenantId}`
+    await request.authed('put', termsUrl, platform.token).send({ expiresAt: '2020-01-01' }).expect(200)
+    await request.authed('put', `/admin/projects/${id}`, owner.token).send({ name: '继续施工' }).expect(200)
+    await request.authed('post', `/projects/${id}/door-codes`, member.token)
+      .send({ name: '入户门', code: '123456' }).expect(200)
 
-    const existing = await request.authed('get', '/admin/projects', owner.token)
-    expect(existing.status).toBe(403)
-    expect(existing.body.message).toContain('到期')
+    const { username, password } = provisioned.requestBody.owner
+    const login = await auth.login(username, password)
+    expect(login.status).toBe(200)
+    const blocked = await request.authed('post', '/admin/projects', login.token).send(project).expect(403)
+    expect(blocked.body.message).toContain('到期')
+    expect(await db.count('FROM project WHERE tenant_id = ?', [provisioned.tenantId])).toBe(1)
 
-    const login = await auth.login(`acme_owner_${n}`, OWNER_PASSWORD)
-    expect(login.status).toBe(403)
-    expect(login.body.message).toContain('到期')
+    await db.query('UPDATE project SET deleted_at = NOW() WHERE id = ?', [id])
+    await request.authed('post', `/admin/projects/${id}/restore`, login.token).expect(200)
+
+    await request.authed('put', termsUrl, platform.token).send({ expiresAt: null }).expect(200)
+    await request.authed('post', '/admin/projects', login.token).send(project).expect(200)
   })
 
   it('停用租户的 C 端仍可读，但写操作一律 403', async () => {

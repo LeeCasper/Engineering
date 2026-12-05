@@ -925,7 +925,7 @@ controller / service 里**不允许**出现 `res.status(4xx).json(...)` —— �
 - [77. 平台账号在**路由层**被拒绝，不是「查出一片空」](docs/constraints/08-tenancy.md#c77)
 - [78. 跨租户不可见的验证方式：每个入口单独断，不能只测列表](docs/constraints/08-tenancy.md#c78)
 - [79. 开通租户必须一次成型；配额检查必须锁租户行](docs/constraints/08-tenancy.md#c79)
-- [80. C 端「租户停用/到期只读」挂在路由层，不要下沉到 service](docs/constraints/08-tenancy.md#c80)
+- [80. C 端「租户停用只读」挂在路由层，不要下沉到 service](docs/constraints/08-tenancy.md#c80)
 - [81. 平台级事件写 `tenant_id = NULL`，且「已退租」是终态](docs/constraints/08-tenancy.md#c81)
 - [82. 平台访问租户数据：显式上下文头 + 统一只读 + 逐次留痕](docs/constraints/08-tenancy.md#c82)
 - [83. C 端跨租户：订阅、推送与定时任务的三个具体落点](docs/constraints/08-tenancy.md#c83)

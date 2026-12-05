@@ -183,7 +183,7 @@
 
 <a id="c80"></a>
 
-### 80. C 端「租户停用/到期只读」挂在路由层，不要下沉到 service
+### 80. C 端「租户停用只读」挂在路由层，不要下沉到 service
 
 `middlewares/tenantGuard.js` 只拦 `POST/PUT/PATCH/DELETE`，读取一律放行 ——
 一个微信账号可能同时属于多个租户，A 租户停用不该让用户连 B 的项目都看不了，
@@ -213,7 +213,7 @@
 **`archived` 没有出边**：退租意味着合同结束、数据进入留存期，
 恢复一个已退租的租户会让「退租时承诺了什么」无法回答。要重新合作就新开租户。
 
-到期（`expires_at`）不改变 `status`。登录与写操作各自判一次，
+到期（`expires_at`）不改变 `status`。新建项目在事务里锁定租户行后校验到期时间，已有项目仍按原权限操作，
 这样运营延长到期时间后无需再把状态改回来；列表上的 `expired` 字段
 供运营一眼看出「已过期但还没停用」的租户。
 
@@ -282,8 +282,8 @@
 **3. 定时任务按项目所属租户取配置**
 `staleReportReminder` 与 `acceptanceTimeout` 都按每个项目自带的 `tenant_id`
 读取各自的阈值（`stale_report_days` / `acceptance_timeout_hours`）。
-两条扫描都 `JOIN tenant` 并过滤 `status='active'` 且未到期 ——
-停用/到期租户的用户做不了任何处理（C 端只读），继续催办只是噪音。
+两条扫描都 `JOIN tenant` 并过滤 `status='active'` ——
+停用租户的用户做不了任何处理（C 端只读），继续催办只是噪音。
 
 顺带修掉一处「少 SELECT 一列」的老问题：`listTimeoutCandidates` 漏选了
 `project_stage_id`，导致超时提醒永远写成「验收单」而不是阶段名。

@@ -19,7 +19,7 @@ const controller = require('../../controllers/visit.controller')
 
 const projectRouter = express.Router()
 projectRouter.use(requireMini)
-// 租户停用 / 到期后 C 端只读；GET 不受影响
+// 租户停用后 C 端只读；GET 不受影响
 projectRouter.use('/:id', tenantWriteGuard({ resource: 'project' }))
 
 // meta 是只读引导接口，必须放在列表之前声明（路径不冲突，但阅读顺序更清楚）

@@ -22,7 +22,7 @@ const overview = require('../../controllers/miniOverview.controller')
 const router = express.Router()
 
 router.use(requireMini)
-// 租户停用/到期后 C 端只读。`:id` 就是项目 id（本文件其余路由全是 GET）
+// 租户停用后 C 端只读。`:id` 就是项目 id（本文件其余路由全是 GET）
 router.use('/:id', tenantWriteGuard({ resource: 'project' }))
 
 router.get('/', asyncHandler(controller.myProjects))

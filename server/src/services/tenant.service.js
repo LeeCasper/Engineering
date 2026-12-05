@@ -374,9 +374,14 @@ async function updateStatus(operator, tenantId, { status, reason }) {
  * 「还剩 1 个名额」然后各插一条 —— 配额被静默突破，而报表上只会显示
  * 「怎么多了两个项目」。
  */
-async function assertProjectQuota(tenantId, tx) {
+async function assertProjectQuota(tenantId, tx, { restoring = false } = {}) {
   const tenant = await tenantModel.lockById(tenantId, tx)
   if (!tenant) throw AppError.forbidden('租户不存在或已退租')
+
+  if (tenant.status !== 'active') throw AppError.forbidden('租户已停用，请联系服务商')
+  if (!restoring && isExpired(tenant)) {
+    throw AppError.forbidden('租户服务已到期，续费后可新建项目')
+  }
 
   // 0 = 不限（租户表注释与种子数据都约定过这个语义）
   if (Number(tenant.max_projects) === 0) return

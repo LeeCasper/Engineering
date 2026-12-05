@@ -39,13 +39,6 @@ function isLocked(admin) {
   return new Date(admin.locked_until).getTime() > Date.now()
 }
 
-function isTenantUsable(tenant) {
-  if (!tenant) return false
-  if (tenant.status !== 'active') return false
-  if (tenant.expires_at && datetime.parse(tenant.expires_at).valueOf() < Date.now()) return false
-  return true
-}
-
 function toBindingView(row) {
   return {
     bindingId: row.id,
@@ -94,7 +87,7 @@ async function bind(adminAuth, miniToken, context = {}) {
   if (isLocked(admin)) throw AppError.unauthorized('账号已锁定，请稍后再试')
 
   const tenant = await tenantModel.findById(admin.tenant_id)
-  if (!isTenantUsable(tenant)) throw AppError.forbidden('租户已停用或已到期')
+  if (tenant?.status !== 'active') throw AppError.forbidden('租户已停用')
 
   // 证明当前微信身份。这里只用 C token 确认 openid，不把它当管理员凭据。
   let payload
@@ -237,11 +230,7 @@ async function wechatLogin(bindingId, miniAuth, context = {}) {
     throw AppError.forbidden('微信绑定已失效，请重新登录')
   }
 
-  const tenant = {
-    status: binding.tenant_status,
-    expires_at: binding.tenant_expires_at,
-  }
-  if (!isTenantUsable(tenant)) throw AppError.forbidden('租户已停用或已到期')
+  if (binding.tenant_status !== 'active') throw AppError.forbidden('租户已停用')
 
   // 手机号合并会改变 C 用户 id；openid 不变，绑定仍有效。修正审计字段。
   if (Number(binding.user_id) !== Number(miniAuth.id)) {

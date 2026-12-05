@@ -47,7 +47,7 @@
 2. 管理员账号 active、未锁定、`must_change_password=0`；
 3. 角色是 `owner` / `admin`，平台账号拒绝；
 4. `binding.admin_token_version === admin_user.token_version`；
-5. 绑定租户与管理员租户一致，租户 active 且未到期；
+5. 绑定租户与管理员租户一致，租户 active；
 6. 通过后签发新的管理员 JWT + `sessions.start`，并写 `admin_login_log`
    （`auth_method='wechat'`）与 `operation_log`。
 

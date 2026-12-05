@@ -371,7 +371,7 @@ describe('绑定安全边界', () => {
     expect(row.revoked_reason).toBe('token_version_mismatch')
   })
 
-  it('租户停用或到期后免密登录失败', async () => {
+  it('停用时拒绝免密登录，到期的活跃租户仍可选择绑定并登录', async () => {
     const { token } = await auth.createAndLogin({ username: 'tenant-bind', role: 'owner' })
     const c = await mini.login('binding-tenant-code')
     const bound = await bindWechat(token, c.token)
@@ -382,7 +382,9 @@ describe('绑定安全边界', () => {
 
     await db.query("UPDATE tenant SET status = 'active', expires_at = DATE_SUB(NOW(), INTERVAL 1 DAY) WHERE id = 1")
     const expired = await wechatLogin(c.token, bound.body.data.binding.id)
-    expect(expired.status).toBe(403)
+    expect(expired.status).toBe(200)
+    const list = await request.authed('get', '/auth/admin/bindings', c.token).expect(200)
+    expect(list.body.data.bindings).toHaveLength(1)
   })
 
   it('手机号合并后 openid 绑定仍然可用', async () => {

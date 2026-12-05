@@ -27,7 +27,7 @@ const EXCHANGE_COLUMNS = `
   a.token_version, a.must_change_password, a.locked_until,
   a.deleted_at AS admin_deleted_at,
   t.name AS tenant_name, t.code AS tenant_code,
-  t.status AS tenant_status, t.expires_at AS tenant_expires_at
+  t.status AS tenant_status
 `
 
 async function create(
@@ -72,7 +72,6 @@ async function listActiveForOpenid(openid) {
         AND (a.locked_until IS NULL OR a.locked_until <= NOW())
         AND b.admin_token_version = a.token_version
         AND t.status = 'active'
-        AND (t.expires_at IS NULL OR t.expires_at > NOW())
       ORDER BY b.id DESC`,
     [openid]
   )

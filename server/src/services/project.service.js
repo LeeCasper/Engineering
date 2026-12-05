@@ -1128,7 +1128,7 @@ async function restoreProject(operator, projectId) {
   await db.withTransaction(async (tx) => {
     // 恢复也占用配额：软删除的项目不计入计数，恢复后再计一次，
     // 不检查的话「删一个、建一个、再恢复」就能突破上限
-    await tenantService.assertProjectQuota(operator.tenantId, tx)
+    await tenantService.assertProjectQuota(operator.tenantId, tx, { restoring: true })
     await projectModel.restore(projectId, tx)
     await operationLog.record(
       {

@@ -227,14 +227,11 @@ async function login({ username, password: plainPassword, captchaId, captchaAnsw
     throw AppError.unauthorized(INVALID_CREDENTIALS)
   }
 
-  // 4.5 租户状态 —— 账号本身正常，但公司停了/到期了也不许进
+  // 4.5 租户状态 —— 账号本身正常，但公司停用后也不许进
   if (admin.tenant_id != null) {
     const ownerTenant = tenant && Number(tenant.id) === Number(admin.tenant_id) ? tenant : await tenantModel.findById(admin.tenant_id)
     if (!ownerTenant) throw AppError.forbidden('租户不存在或已退租')
     if (ownerTenant.status !== 'active') throw AppError.forbidden('租户已停用，请联系服务商')
-    if (ownerTenant.expires_at && new Date(ownerTenant.expires_at).getTime() < Date.now()) {
-      throw AppError.forbidden('租户服务已到期，请联系服务商续费')
-    }
   }
 
   // 5. 通过

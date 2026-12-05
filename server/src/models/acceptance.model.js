@@ -535,7 +535,6 @@ async function listInitiablesForUser(userId) {
        JOIN user u ON u.id = pm.user_id
       WHERE ps.deleted_at IS NULL
         AND t.status = 'active'
-        AND (t.expires_at IS NULL OR t.expires_at > NOW())
         AND ps.gate_status = 'pending_acceptance'
         AND ps.progress >= 100
         AND p.status <> 'archived'
@@ -575,10 +574,9 @@ async function listTimeoutCandidates() {
       WHERE a.status IN ('pending_supervisor', 'pending_owner')
         AND a.deleted_at IS NULL
         AND a.step_entered_at IS NOT NULL
-        -- 停用/到期租户的用户做不了任何处理（C 端只读），继续催办
+        -- 停用租户的用户做不了任何处理（C 端只读），继续催办
         -- 只会制造噪音；等租户恢复后下一轮扫描会自然补上
-        AND t.status = 'active'
-        AND (t.expires_at IS NULL OR t.expires_at > NOW())`
+        AND t.status = 'active'`
   )
 }
 

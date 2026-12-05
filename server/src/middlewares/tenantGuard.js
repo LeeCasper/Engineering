@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * C 端「租户停用/到期后只读」守卫（M13 / P3）。
+ * C 端「租户停用后只读」守卫（M13 / P3）。
  *
  * ── 为什么 C 端不能像 B 端那样直接拒绝登录 ──
  * 一个微信账号可能同时属于多个租户（CLAUDE.md 第 74 条）。租户 A 停用时，
@@ -23,7 +23,6 @@
 
 const AppError = require('../utils/AppError')
 const asyncHandler = require('../utils/asyncHandler')
-const datetime = require('../utils/datetime')
 const db = require('../db/pool')
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -52,7 +51,7 @@ function tenantWriteGuard({ resource = 'project', param = 'id' } = {}) {
   const table = RESOURCE_TABLES[resource]
 
   return asyncHandler(async (req, res, next) => {
-    // 读操作一律放行：停用/到期只影响「能不能改」
+    // 读操作一律放行：停用只影响「能不能改」
     if (!WRITE_METHODS.has(req.method)) return next()
 
     const id = Number(req.params[param])
@@ -83,14 +82,11 @@ function tenantWriteGuard({ resource = 'project', param = 'id' } = {}) {
     if (!project) throw AppError.notFound('项目不存在')
 
     const tenant = await db.queryOne(
-      'SELECT status, expires_at FROM tenant WHERE id = ? AND deleted_at IS NULL',
+      'SELECT status FROM tenant WHERE id = ? AND deleted_at IS NULL',
       [project.tenant_id]
     )
     if (!tenant || tenant.status !== 'active') {
       throw AppError.forbidden('租户已停用，项目数据暂不可修改')
-    }
-    if (tenant.expires_at && datetime.parse(tenant.expires_at).valueOf() < Date.now()) {
-      throw AppError.forbidden('租户服务已到期，项目数据暂不可修改')
     }
 
     return next()
