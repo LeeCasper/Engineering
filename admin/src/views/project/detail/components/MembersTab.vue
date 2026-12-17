@@ -268,7 +268,7 @@ const roleTagType: Record<string, 'primary' | 'success' | 'warning'> = {
         :closable="false"
         show-icon
         title="邀请按手机号发起"
-        description="角色是账号级固定的：工长 / 监理在任一项目确定后，跨项目不能更改；业主可参与多个项目。对方确认前状态为「待确认」，不计入任何权限。"
+        description="如果对方已加入任一项目，或有待确认邀请，只能按原角色邀请。所有项目的成员关系均已解除且没有待确认邀请后，可用同一手机号按新角色重新邀请。对方确认后才获得本项目权限。"
       />
 
       <ElForm label-width="84px">

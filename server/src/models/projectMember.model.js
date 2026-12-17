@@ -56,6 +56,36 @@ async function listUserTenants(userId) {
   )
 }
 
+/**
+ * 同一账号的邀请、确认、拒绝、移除统一先锁 user 再读写成员。
+ * 在拿到行锁前不要做普通快照读，否则可重复读下可能看不到上一笔刚提交的邀请。
+ */
+async function lockAccount(userId, tx) {
+  return tx.queryOne(
+    'SELECT id, role, real_name_status FROM user WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+    [userId]
+  )
+}
+
+/**
+ * 角色互斥是全局约束，不按操作者的项目或租户范围过滤。
+ * 软删项目可原样恢复，尚未解除的成员关系仍需保留角色；removed 不占用。
+ */
+async function assignedRoles(userId, tx) {
+  const rows = await tx.query(
+    `SELECT DISTINCT role FROM project_member
+      WHERE user_id = ? AND status IN ('pending', 'active') AND deleted_at IS NULL`,
+    [userId]
+  )
+  return rows.map((row) => row.role)
+}
+
+/** 调用者已锁定账号，并在同一事务中解除成员关系。 */
+async function releaseUnusedRole(userId, tx) {
+  const roles = await assignedRoles(userId, tx)
+  if (!roles.length) await tx.query('UPDATE user SET role = NULL WHERE id = ?', [userId])
+}
+
 /** 查某人在某项目中的成员记录（含 pending），用于判断「是否已被邀请」 */
 async function findAny(projectId, userId, tx = db) {
   return tx.queryOne(
@@ -87,7 +117,7 @@ async function countByRole(projectId, role) {
  * (project_id, user_id) 有唯一索引（AC-AD20：同一用户在同一项目内只能有一个角色），
  * 「解除关系后重新邀请」会命中同一行，必须走更新而不是插入。
  *
- * 重复分配时**替换角色**而不是新增 —— AC-AD20 明确要求「提示替换而非新增」。
+ * 调用方已锁账号并校验有效关系，只有移除后重新邀请才能变更角色。
  */
 async function invite({ projectId, userId, role, invitedBy, isPrimary = false, ownerType = null, tx = db }) {
   await tx.query(
@@ -207,8 +237,8 @@ async function setPrimary(projectId, userId, tx = db) {
  *
  * @returns {Promise<boolean>} 是否真的完成了状态流转
  */
-async function confirm(projectId, userId) {
-  const result = await db.query(
+async function confirm(projectId, userId, tx = db) {
+  const result = await tx.query(
     `UPDATE project_member
         SET status = 'active', confirmed_at = NOW(), joined_at = COALESCE(joined_at, NOW())
       WHERE project_id = ? AND user_id = ? AND status = 'pending' AND deleted_at IS NULL`,
@@ -236,10 +266,10 @@ async function confirm(projectId, userId) {
  * 条件带 status='pending' 保证只能拒绝未处理的邀请；
  * 已确认过的成员要走 remove（解除关系），语义不同。
  */
-async function reject(projectId, userId) {
-  const result = await db.query(
+async function reject(projectId, userId, tx = db) {
+  const result = await tx.query(
     `UPDATE project_member
-        SET status = 'removed', left_at = NOW(), owner_type = NULL
+        SET status = 'removed', left_at = NOW(), is_primary = 0, owner_type = NULL
       WHERE project_id = ? AND user_id = ? AND status = 'pending' AND deleted_at IS NULL`,
     [projectId, userId]
   )
@@ -247,8 +277,8 @@ async function reject(projectId, userId) {
 }
 
 /** 解除成员关系（AC-AD21：立即失去访问权限，但历史记录保留） */
-async function remove(projectId, userId) {
-  const result = await db.query(
+async function remove(projectId, userId, tx = db) {
+  const result = await tx.query(
     // 同时清掉 is_primary：即使历史上出现过「移除但主工长标记残留」，
     // 也不该继续占用 uk_pm_primary_foreman（见迁移 029）
     `UPDATE project_member
@@ -400,8 +430,8 @@ async function countDirectoryByRole(scope, { keyword, projectId } = {}) {
  * 只按 id 查会让任何人确认任意一条邀请，把自己塞进别人的项目。
  * 同时带 status='pending'，使「不存在」与「已处理」对外表现一致。
  */
-async function findPendingById(memberId, userId) {
-  return db.queryOne(
+async function findPendingById(memberId, userId, tx = db) {
+  return tx.queryOne(
     `SELECT id, project_id, role, owner_type
        FROM project_member
       WHERE id = ? AND user_id = ? AND status = 'pending' AND deleted_at IS NULL`,
@@ -470,6 +500,9 @@ module.exports = {
   ACTIVE,
   findActiveRole,
   listUserTenants,
+  lockAccount,
+  assignedRoles,
+  releaseUnusedRole,
   findAny,
   countByRole,
   invite,

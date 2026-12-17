@@ -19,6 +19,7 @@ const projectAccess = require('./projectAccess.service')
 const dataScope = require('./dataScope.service')
 const db = require('../db/pool')
 const projectMemberModel = require('../models/projectMember.model')
+const userModel = require('../models/user.model')
 const miniAuthService = require('./miniAuth.service')
 const operationLog = require('./operationLog.service')
 const { OWNER_TYPE, OWNER_TYPE_LABELS, isPrimaryOwner } = require('../utils/ownerType')
@@ -32,51 +33,28 @@ async function loadWritableProject(operator, projectId) {
 }
 
 /**
- * 解析并锁定账号的固定角色（v2.5）。
- *
- * ── 固定角色一旦确定就不能改 ──
- * 工长永远是工长、监理永远是监理；只有「业主」可以同时参与多个项目。
- * 账号第一次被邀请时确定角色，之后任何项目都只能用同一角色邀请。
- *
- * ── 为什么不清空角色后重新邀请 ──
- * 那等于给了一条「先移除、再按另一个角色邀请」的绕行路径，和用户明确要求的
- * 「不能改变」相矛盾。若确实录错，需要平台按数据修正流程处理，不能由邀请接口
- * 顺手改掉。
+ * 账号仅在还有待确认邀请或已加入项目期间固定角色。
+ * 调用者已锁定 user 行。旧版移除/拒绝后可能残留 user.role，不能仅凭它拒绝邀请；
+ * 有效关系与账号不一致时则拒绝，不替其他项目或租户改角色。
  */
 async function resolveAccountRole(tx, user, requestedRole) {
-  let role = user.role
-
-  if (!role) {
-    // 历史数据可能已经把同一个人放进多个角色；这种情况不擅自挑一个，
-    // 直接拒绝并交给数据清理，避免静默改变已有项目的权限
-    const existingRoles = await tx.query(
-      `SELECT DISTINCT role FROM project_member
-        WHERE user_id = ? AND status IN ('pending', 'active') AND deleted_at IS NULL`,
-      [user.id]
-    )
-    if (existingRoles.length > 1) {
-      throw AppError.conflict('该账号历史数据中存在多个角色，无法确定固定角色，请联系平台处理', {
-        detail: { roleConflict: true, roles: existingRoles.map((row) => row.role) },
-      })
-    }
-
-    role = existingRoles.length === 1 ? existingRoles[0].role : requestedRole
-    await tx.query('UPDATE user SET role = ? WHERE id = ? AND role IS NULL', [role, user.id])
-
-    // 并发邀请：两个管理员同时邀请同一个人到不同角色时，只有一个能写入。
-    // 以数据库里的最终值为准，不能拿事务开始时的内存值继续写成员关系。
-    const locked = await tx.queryOne('SELECT role FROM user WHERE id = ?', [user.id])
-    role = locked ? locked.role : role
-  }
-
-  if (role !== requestedRole) {
+  const roles = await projectMemberModel.assignedRoles(user.id, tx)
+  const lockedRole = user.role || (roles.length === 1 ? roles[0] : null)
+  if (roles.length && lockedRole && lockedRole !== requestedRole) {
     throw AppError.conflict(
-      `该账号已固定为${ROLE_LABELS[role]}，不能改为${ROLE_LABELS[requestedRole]}`,
-      { detail: { roleLocked: true, currentRole: role } }
+      `该账号已固定为${ROLE_LABELS[lockedRole]}，不能改为${ROLE_LABELS[requestedRole]}`,
+      { detail: { roleLocked: true, currentRole: lockedRole } }
     )
   }
+  if (roles.some((role) => role !== requestedRole)) {
+    throw AppError.conflict('该账号存在不一致的项目角色，请联系平台处理', {
+      detail: { roleConflict: true },
+    })
+  }
 
-  return role
+  if (user.role !== requestedRole) {
+    await tx.query('UPDATE user SET role = ? WHERE id = ?', [requestedRole, user.id])
+  }
 }
 
 /**
@@ -98,16 +76,17 @@ async function invite(operator, projectId, input) {
   const phone = miniAuthService.normalizePhone(input.phone)
   if (!phone) throw AppError.badRequest('手机号格式不正确')
 
+  const candidate = await userModel.findByPhone(phone)
   return db.withTransaction(async (tx) => {
     // 1. 找到或创建占位用户
-    const user = await findOrCreateUserByPhone(tx, phone)
+    const user = await findOrCreateUserByPhone(tx, phone, candidate)
 
-    // 2. 账号角色是全局固定的：工长 / 监理 / 业主不能跨项目变化
+    // 2. 检查其他项目（含其他租户）是否仍有角色约束
     await resolveAccountRole(tx, user, input.role)
 
     // 3. 看这个人当前在本项目里是什么角色
     const existing = await tx.queryOne(
-      'SELECT id, role, status, owner_type FROM project_member WHERE project_id = ? AND user_id = ?',
+      'SELECT id, role, status, owner_type FROM project_member WHERE project_id = ? AND user_id = ? AND deleted_at IS NULL',
       [projectId, user.id]
     )
 
@@ -192,7 +171,9 @@ async function invite(operator, projectId, input) {
     // 唯一键冲突时 ON DUPLICATE KEY UPDATE 可能更新到另一条行（历史上主工长
     // 唯一位被 removed 行占用时就出现过），事务内读不到本次要写入的成员关系。
     // 这里给出可读的冲突提示，而不是让下面 member.id 抛 500。
-    if (!member) throw AppError.conflict('成员关系写入冲突，请刷新后重试')
+    if (!member || member.status !== 'pending' || member.role !== input.role) {
+      throw AppError.conflict('成员关系写入冲突，请刷新后重试')
+    }
 
     // 邀请留痕（AC-AD09 / AC-AD18）。手机号**不进日志明文** ——
     // operation_log 面向全体有权限的后台人员，而手机号是受保护的个人信息
@@ -307,13 +288,12 @@ async function setPrimaryForeman(operator, projectId, memberId) {
  * 不设 openid 是刻意的：这个人还没登录过，凭空造一个 openid 会与将来
  * 真实的 openid 冲突，也会让「是不是微信用户」这个判断失真。
  */
-async function findOrCreateUserByPhone(tx, phone) {
-  const existing = await tx.queryOne(
-    'SELECT id, phone, openid, status, role, anonymized_at FROM user WHERE phone = ? AND deleted_at IS NULL',
-    [phone]
-  )
-
-  if (existing) {
+async function findOrCreateUserByPhone(tx, phone, candidate) {
+  if (candidate) {
+    const existing = await userModel.lockPhoneAccount(tx, candidate.id)
+    if (!existing || existing.phone !== phone) {
+      throw AppError.conflict('手机号绑定状态已变更，请重试')
+    }
     // AC-U19：注销账号已匿名化，其手机号不应能直接被重新拉进项目 ——
     // 那会让一个已注销的人凭空恢复对项目的访问
     if (existing.status === 'deleted' || existing.anonymized_at) {
@@ -341,60 +321,44 @@ async function findOrCreateUserByPhone(tx, phone) {
 async function removeMember(operator, projectId, memberId) {
   await loadWritableProject(operator, projectId)
 
-  const member = await db.queryOne(
-    'SELECT id, user_id, role, status, is_primary, owner_type FROM project_member WHERE id = ? AND project_id = ? AND deleted_at IS NULL',
+  // 先取锁定账号所需的 id，事务内再按项目和成员 id 锁行复核状态、主身份。
+  const target = await db.queryOne(
+    'SELECT user_id FROM project_member WHERE id = ? AND project_id = ? AND deleted_at IS NULL',
     [memberId, projectId]
   )
-  if (!member) throw AppError.notFound('成员不存在')
-  if (member.status === 'removed') throw AppError.conflict('该成员已被移除')
+  if (!target) throw AppError.notFound('成员不存在')
 
-  // 主业主身份一经确认不可变更、不可移除。
-  // pending 的主业主邀请还没有生效，可以撤销（撤销后下一位被邀请的业主成为主业主）。
-  if (member.role === 'owner' && member.owner_type === OWNER_TYPE.PRIMARY && member.status === 'active') {
-    throw AppError.conflict('该成员是本项目的主业主。主业主身份一经确认不可移除或改指', {
-      detail: { isPrimaryOwner: true },
-    })
-  }
-
-  // 不能直接移除主工长（Q11 的决策）。
-  // 若自动把下一位工长提为主工长，就会**静默地**改变「谁能发起验收」——
-  // 这种权限变更应该有人明确拍板并在操作日志里留痕，而不是由一次删除顺带完成。
-  if (member.is_primary === 1) {
-    const otherForeman = await db.queryOne(
-      `SELECT pm.id FROM project_member pm
-        WHERE pm.project_id = ? AND pm.role = 'foreman' AND pm.status = 'active'
-          AND pm.deleted_at IS NULL AND pm.user_id <> ?`,
-      [projectId, member.user_id]
+  const member = await db.withTransaction(async (tx) => {
+    const account = await projectMemberModel.lockAccount(target.user_id, tx)
+    if (!account) throw AppError.notFound('成员不存在')
+    const member = await tx.queryOne(
+      `SELECT id, user_id, role, status, is_primary, owner_type FROM project_member
+        WHERE id = ? AND project_id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE`,
+      [memberId, projectId, account.id]
     )
+    await assertRemovable(tx, projectId, member)
+    const removed = await projectMemberModel.remove(projectId, member.user_id, tx)
+    if (!removed) throw AppError.conflict('该成员已被移除')
+    await projectMemberModel.releaseUnusedRole(member.user_id, tx)
 
-    // 两种情形的下一步操作完全不同，提示必须分开写：
-    // 有人可接手时说「去改指」，没人接手时说「先邀请一名工长」——
-    // 否则管理员照着提示操作会卡在原地
-    throw AppError.conflict(
-      otherForeman
-        ? '该成员是主工长，请先将另一位工长指定为主工长，再移除'
-        : '该成员是项目唯一的主工长，移除后无人可发起验收。请先邀请并确认另一名工长，再指定其为主工长',
-      { detail: { isPrimaryForeman: true, hasOtherForeman: Boolean(otherForeman) } }
-    )
-  }
-
-  await projectMemberModel.remove(projectId, member.user_id)
-
-  await operationLog.record({
-    ...operationLog.fromOperator(operator),
-    action: operationLog.ACTIONS.MEMBER_REMOVE,
-    targetType: 'project_member',
-    targetId: memberId,
-    projectId,
-    detail: {
-      before: {
-        userId: member.user_id,
-        role: member.role,
-        status: member.status,
-        ownerType: member.owner_type ?? null,
+    await operationLog.record({
+      ...operationLog.fromOperator(operator),
+      action: operationLog.ACTIONS.MEMBER_REMOVE,
+      targetType: 'project_member',
+      targetId: memberId,
+      projectId,
+      detail: {
+        before: {
+          userId: member.user_id,
+          role: member.role,
+          status: member.status,
+          ownerType: member.owner_type ?? null,
+        },
+        after: { status: 'removed', ownerType: null },
       },
-      after: { status: 'removed', ownerType: null },
-    },
+    }, tx)
+
+    return member
   })
 
   // ── AC-K13 / AC-K15：被移除者立即失去门锁密码的查看权，且业主被告知 ──
@@ -428,10 +392,45 @@ async function removeMember(operator, projectId, memberId) {
       })
   }
 
-  // 这里**只**改状态，不动该用户的历史数据 ——
+  // 不删除成员行或该用户的历史数据 ——
   // AC-AD21 明确要求「其历史操作与汇报记录保留」。
   // 也不要「顺手」把他从已生成的验收单里剔除：验收流转记录是只追加的（AC-A26）
   return { memberId, status: 'removed' }
+}
+
+async function assertRemovable(tx, projectId, member) {
+  if (!member) throw AppError.notFound('成员不存在')
+  if (member.status === 'removed') throw AppError.conflict('该成员已被移除')
+
+  // 主业主身份一经确认不可变更、不可移除。
+  // pending 的主业主邀请还没有生效，可以撤销（撤销后下一位被邀请的业主成为主业主）。
+  if (member.role === 'owner' && member.owner_type === OWNER_TYPE.PRIMARY && member.status === 'active') {
+    throw AppError.conflict('该成员是本项目的主业主。主业主身份一经确认不可移除或改指', {
+      detail: { isPrimaryOwner: true },
+    })
+  }
+
+  // 不能直接移除主工长（Q11 的决策）。
+  // 若自动把下一位工长提为主工长，就会**静默地**改变「谁能发起验收」——
+  // 这种权限变更应该有人明确拍板并在操作日志里留痕，而不是由一次删除顺带完成。
+  if (member.is_primary === 1) {
+    const otherForeman = await tx.queryOne(
+      `SELECT pm.id FROM project_member pm
+        WHERE pm.project_id = ? AND pm.role = 'foreman' AND pm.status = 'active'
+          AND pm.deleted_at IS NULL AND pm.user_id <> ?`,
+      [projectId, member.user_id]
+    )
+
+    // 两种情形的下一步操作完全不同，提示必须分开写：
+    // 有人可接手时说「去改指」，没人接手时说「先邀请一名工长」——
+    // 否则管理员照着提示操作会卡在原地
+    throw AppError.conflict(
+      otherForeman
+        ? '该成员是主工长，请先将另一位工长指定为主工长，再移除'
+        : '该成员是项目唯一的主工长，移除后无人可发起验收。请先邀请并确认另一名工长，再指定其为主工长',
+      { detail: { isPrimaryForeman: true, hasOtherForeman: Boolean(otherForeman) } }
+    )
+  }
 }
 
 const MEMBER_STATUS_LABELS = { pending: '待确认', active: '已加入', removed: '已移除' }
@@ -547,4 +546,5 @@ module.exports = {
   listMemberDirectory,
   toMemberView,
   findOrCreateUserByPhone,
+  resolveAccountRole,
 }

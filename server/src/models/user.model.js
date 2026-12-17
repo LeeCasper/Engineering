@@ -9,6 +9,7 @@
  */
 
 const db = require('../db/pool')
+const projectMemberModel = require('./projectMember.model')
 
 async function findById(id) {
   return db.queryOne(
@@ -42,6 +43,18 @@ async function findByPhone(phone) {
   if (!phone) return null
   // 已注销用户的 phone 为 NULL，因此这里天然只匹配活跃账号
   return db.queryOne('SELECT id, openid, phone, status, role FROM user WHERE phone = ? AND deleted_at IS NULL', [phone])
+}
+
+/**
+ * 邀请和绑号在事务外按手机号预查，再按主键锁行并核对号码。
+ * 空号直接写入，由 uk_user_phone 仲裁同号竞争，避免不同新号码互锁同一间隙。
+ * 事务内在拿到账号锁前不能做快照读，否则后续可能读到过期的成员关系。
+ */
+async function lockPhoneAccount(tx, id) {
+  return tx.queryOne(
+    'SELECT id, phone, openid, status, role, anonymized_at FROM user WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+    [id]
+  )
 }
 
 /**
@@ -120,16 +133,20 @@ async function upsertByWechat({ openid, unionid, nickname, avatar }) {
  * 宁可报错让人工处理。
  */
 async function bindPhone(userId, phone) {
+  const candidate = await findByPhone(phone)
   return db.withTransaction(async (tx) => {
-    const existing = await tx.queryOne(
-      'SELECT id, openid, role FROM user WHERE phone = ? AND deleted_at IS NULL',
-      [phone]
-    )
-
-    // 常规情况：手机号没被占，直接绑
-    if (!existing) {
-      await tx.query('UPDATE user SET phone = ? WHERE id = ?', [phone, userId])
+    if (!candidate) {
+      const result = await tx.query(
+        "UPDATE user SET phone = ? WHERE id = ? AND deleted_at IS NULL AND status = 'active' AND anonymized_at IS NULL",
+        [phone, userId]
+      )
+      if (!result.affectedRows) return { ok: false, reason: '账号不可用，请重新登录' }
       return { ok: true, merged: false }
+    }
+
+    const existing = await lockPhoneAccount(tx, candidate.id)
+    if (!existing || existing.phone !== phone || existing.status === 'deleted' || existing.anonymized_at) {
+      return { ok: false, reason: '手机号绑定状态已变更，请重试' }
     }
 
     if (existing.id === userId) {
@@ -141,6 +158,16 @@ async function bindPhone(userId, phone) {
       return { ok: false, reason: '该手机号已被其他账号绑定' }
     }
 
+    // 在检查成员关系前锁住两个账号，避免移除或重新邀请与合并并发写回旧角色。
+    const current = await tx.queryOne(
+      `SELECT id, openid, nickname, real_name, real_name_status, id_card_mask,
+              real_name_verified_at, real_name_verify_method, avatar, role
+         FROM user WHERE id = ? AND deleted_at IS NULL AND status = 'active' FOR UPDATE`,
+      [userId]
+    )
+
+    if (!current) return { ok: false, reason: '账号不可用，请重新登录' }
+
     // 当前账号已经挂了数据 → 不自动合并，交人工处理
     const attached = await tx.queryOne(
       `SELECT (SELECT COUNT(*) FROM project_member WHERE user_id = ? AND deleted_at IS NULL)
@@ -151,21 +178,12 @@ async function bindPhone(userId, phone) {
       return { ok: false, reason: '该手机号已被其他账号绑定' }
     }
 
-    const current = await tx.queryOne(
-      `SELECT id, openid, nickname, real_name, real_name_status, id_card_mask,
-              real_name_verified_at, real_name_verify_method, avatar, role
-         FROM user WHERE id = ?`,
-      [userId]
-    )
-
-    // ── 固定角色不能因手机号合并而改变 ──
-    // 占位账号通常是管理员按手机号邀请时创建的，角色已经确定；
-    // 当前微信账号如果也已经有固定角色，两者必须一致。
-    // 不一致时拒绝合并，而不是悄悄让其中一方变成另一个角色。
-    if (existing.role && current.role && existing.role !== current.role) {
+    // 老占位账号可能未回填 role。不得用空壳账号的角色覆盖有效的项目角色。
+    const roles = await projectMemberModel.assignedRoles(existing.id, tx)
+    const mergedRole = existing.role || roles[0] || current.role || null
+    if (roles.some((role) => role !== mergedRole) || (current.role && current.role !== mergedRole)) {
       return { ok: false, reason: '该手机号对应的账号角色与当前微信账号不一致，请联系管理员处理' }
     }
-    const mergedRole = existing.role || current.role || null
 
     // ── 三步的顺序不能换 ──
     // openid 上有唯一索引，两个账号不能同时持有同一个 openid。
@@ -307,6 +325,7 @@ module.exports = {
   findByOpenid,
   findByUnionid,
   findByPhone,
+  lockPhoneAccount,
   upsertByWechat,
   bindPhone,
   updateProfile,

@@ -21,7 +21,6 @@ const db = require('../db/pool')
 const projectModel = require('../models/project.model')
 const projectStageModel = require('../models/projectStage.model')
 const projectMemberModel = require('../models/projectMember.model')
-const userModel = require('../models/user.model')
 const stageTemplateModel = require('../models/stageTemplate.model')
 const paymentNodeModel = require('../models/paymentNode.model')
 const reconciliationModel = require('../models/reconciliation.model')
@@ -198,76 +197,53 @@ function isOverdue(row) {
  * 查询条件带 user_id：memberId 是自增主键、可被枚举。
  */
 async function confirmInvitation(userId, memberId) {
-  const member = await projectMemberModel.findPendingById(memberId, userId)
-  if (!member) throw AppError.notFound('邀请不存在或已处理')
+  return db.withTransaction(async (tx) => {
+    const user = await projectMemberModel.lockAccount(userId, tx)
+    if (!user) throw AppError.notFound('用户不存在')
+    const member = await projectMemberModel.findPendingById(memberId, userId, tx)
+    if (!member) throw AppError.notFound('邀请不存在或已处理')
 
-  // 角色是账号级固定的。邀请发出时已经写进 user.role；确认时再校验一次，
-  // 防止历史数据或并发邀请把同一个账号放进不同角色。
-  const user = await userModel.findById(userId)
-  if (!user) throw AppError.notFound('用户不存在')
-
-  // 被邀请之后必须完成实名认证。放在角色校验之前：这是身份门槛，
-  // 与「你是以什么角色加入」无关，先提示用户去认证。
-  // 未认证但已填 real_name 的旧数据同样会被拦下（V2.16 升级项）。
-  if (user.real_name_status !== 'verified') {
-    throw AppError.conflict('请先完成实名认证后再确认邀请', {
-      detail: {
-        requiresRealNameAuth: true,
-        // 兼容旧版小程序：旧客户端只认 requiresRealName
-        requiresRealName: true,
-        realNameStatus: user.real_name_status || 'none',
-      },
-    })
-  }
-
-  if (!user.role) {
-    // 历史数据可能没有 user.role，但已经在别的项目里是另一个角色。
-    // 此时不能凭这一条邀请就把账号「选定」成新角色，否则会制造新的不一致。
-    const otherRoles = await db.query(
-      `SELECT DISTINCT role FROM project_member
-        WHERE user_id = ? AND status IN ('pending', 'active') AND deleted_at IS NULL AND id <> ?`,
-      [userId, memberId]
-    )
-    if (otherRoles.some((row) => row.role !== member.role)) {
-      throw AppError.conflict('该账号历史数据中存在多个角色，无法确认邀请，请联系平台处理', {
-        detail: { roleConflict: true },
+    // 被邀请之后必须完成实名认证。放在角色校验之前：这是身份门槛，
+    // 与「你是以什么角色加入」无关，先提示用户去认证。
+    // 未认证但已填 real_name 的旧数据同样会被拦下（V2.16 升级项）。
+    if (user.real_name_status !== 'verified') {
+      throw AppError.conflict('请先完成实名认证后再确认邀请', {
+        detail: {
+          requiresRealNameAuth: true,
+          // 兼容旧版小程序：旧客户端只认 requiresRealName
+          requiresRealName: true,
+          realNameStatus: user.real_name_status || 'none',
+        },
       })
     }
-    await db.query('UPDATE user SET role = ? WHERE id = ? AND role IS NULL', [member.role, userId])
-    const locked = await userModel.findById(userId)
-    if (!locked || locked.role !== member.role) {
-      throw AppError.conflict('该账号已被另一个项目锁定为其他角色，无法确认邀请', {
-        detail: { roleLocked: true, currentRole: locked ? locked.role : null },
-      })
+
+    await projectMemberService.resolveAccountRole(tx, user, member.role)
+    const done = await projectMemberModel.confirm(member.project_id, userId, tx)
+    if (!done) throw AppError.conflict('邀请已被处理')
+
+    return {
+      projectId: member.project_id,
+      role: member.role,
+      roleLabel: ownerRoleLabel(member.role, member.owner_type),
+      ownerType: member.owner_type ?? null,
+      isPrimaryOwner: member.role === 'owner' && member.owner_type === OWNER_TYPE.PRIMARY,
     }
-  } else if (user.role !== member.role) {
-    throw AppError.conflict(
-      `该账号已固定为${ROLE_LABELS[user.role]}，不能确认${ROLE_LABELS[member.role]}项目的邀请`,
-      { detail: { roleLocked: true, currentRole: user.role } }
-    )
-  }
-
-  const done = await projectMemberModel.confirm(member.project_id, userId)
-  if (!done) throw AppError.conflict('邀请已被处理')
-
-  return {
-    projectId: member.project_id,
-    role: member.role,
-    roleLabel: ownerRoleLabel(member.role, member.owner_type),
-    ownerType: member.owner_type ?? null,
-    isPrimaryOwner: member.role === 'owner' && member.owner_type === OWNER_TYPE.PRIMARY,
-  }
+  })
 }
 
 /** 拒绝项目邀请。文档未规定，按现实需要补充（手机号录错时不能永远挂着） */
 async function rejectInvitation(userId, memberId) {
-  const member = await projectMemberModel.findPendingById(memberId, userId)
-  if (!member) throw AppError.notFound('邀请不存在或已处理')
+  return db.withTransaction(async (tx) => {
+    const user = await projectMemberModel.lockAccount(userId, tx)
+    if (!user) throw AppError.notFound('用户不存在')
+    const member = await projectMemberModel.findPendingById(memberId, userId, tx)
+    if (!member) throw AppError.notFound('邀请不存在或已处理')
 
-  const done = await projectMemberModel.reject(member.project_id, userId)
-  if (!done) throw AppError.conflict('邀请已被处理')
-
-  return { projectId: member.project_id, rejected: true }
+    const done = await projectMemberModel.reject(member.project_id, userId, tx)
+    if (!done) throw AppError.conflict('邀请已被处理')
+    await projectMemberModel.releaseUnusedRole(userId, tx)
+    return { projectId: member.project_id, rejected: true }
+  })
 }
 
 /**

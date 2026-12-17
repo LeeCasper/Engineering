@@ -33,7 +33,7 @@
         <text class="subtitle">同一项目</text>
         <text class="subtitle">共同协作</text>
       </view>
-      <text class="role-note">工长、监理、业主在邀请时固定，不能自行切换；业主可以参与多个项目</text>
+      <text class="role-note">您可以用同一角色参与多个项目，不能自行切换角色。所有项目的成员关系均已解除且没有待确认邀请后，管理员可按新角色重新邀请您。</text>
 
       <!-- 角色卡片 -->
       <view class="cards">

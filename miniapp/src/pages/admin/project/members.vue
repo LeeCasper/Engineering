@@ -183,7 +183,7 @@
         <view class="admin-sheet-head">
           <view>
             <text class="admin-sheet-title">邀请成员</text>
-            <text class="admin-sheet-sub">按手机号邀请；角色由账号固定，工长 / 监理不能在项目间改变</text>
+            <text class="admin-sheet-sub">对方已加入任一项目或有待确认邀请时，只能按原角色邀请。两者都没有时，可用原手机号按新角色邀请。</text>
           </view>
           <view class="admin-sheet-close" @tap="closeInvite">
             <image class="admin-sheet-close-icon" src="/static/images/icon-close.png" mode="aspectFit" />

@@ -177,6 +177,9 @@ async function deactivate(userId, operator) {
   // 影响到的项目与「是否留下了无人接手的主工长」，在事务里收集、事务外发消息 ——
   // 消息是外部副作用，不能跟着事务一起回滚（发了又没注销，用户会收到莫名其妙的提醒）
   const { affected, promotions } = await db.withTransaction(async (tx) => {
+    // 与成员邀请采用相同锁顺序，防止注销过程中又新增待确认邀请。
+    const account = await projectMemberModel.lockAccount(userId, tx)
+    if (!account) throw AppError.notFound('用户不存在')
     const memberships = await tx.query(
       `SELECT pm.id, pm.project_id, pm.role, pm.is_primary, pm.owner_type, p.name AS project_name
          FROM project_member pm

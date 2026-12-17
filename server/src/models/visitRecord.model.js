@@ -96,15 +96,14 @@ async function findById(id) {
 /**
  * 签到详情行：签到记录 + 签到人展示字段 + 项目信息。
  *
- * 角色取 `user.role`（账号级固定角色）而不是 project_member.role：
- * 成员关系后来被解除时，历史签到仍然要能显示「工长 / 监理」。
+ * 优先使用签到所在项目保留的成员角色（含 removed），避免展示后来在其他项目的新角色。
  * 项目已软删时仍能读到记录本身，但 project_name 可能为空。
  */
 async function findDetailRow(id) {
   return db.queryOne(
     `SELECT vr.*,
             u.nickname, u.avatar,
-            COALESCE(u.role, pm.role) AS user_role,
+            COALESCE(pm.role, u.role) AS user_role,
             p.name AS project_name, p.address AS project_address
        FROM visit_record vr
        JOIN user u ON u.id = vr.user_id
@@ -144,7 +143,7 @@ async function listByProject({ projectId, offset, limit }) {
   const rows = await db.query(
     `SELECT vr.*,
             u.nickname, u.avatar,
-            COALESCE(u.role, pm.role) AS user_role
+            COALESCE(pm.role, u.role) AS user_role
        FROM visit_record vr
        JOIN user u ON u.id = vr.user_id
        LEFT JOIN project_member pm

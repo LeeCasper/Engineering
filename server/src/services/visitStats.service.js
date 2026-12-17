@@ -36,7 +36,7 @@ const CALIBER =
   '覆盖项目数按区间内有过签到的不同项目数统计。'
 
 /** 角色中文名。签到人可能是工长或监理，统计里如实标注，不硬归成「工长」 */
-const ROLE_LABELS = { foreman: '工长', supervisor: '监理', owner: '业主', admin: '管理员' }
+const ROLE_LABELS = { foreman: '工长', supervisor: '监理', owner: '业主', admin: '管理员', multiple: '多种角色' }
 
 /**
  * 解析统计区间。
@@ -101,7 +101,13 @@ function buildQuery(operator, range, filters = {}) {
 
 const FROM = `FROM visit_record vr
   JOIN project p ON p.id = vr.project_id
-  JOIN user u ON u.id = vr.user_id`
+  JOIN user u ON u.id = vr.user_id
+  LEFT JOIN project_member pm ON pm.project_id = vr.project_id AND pm.user_id = vr.user_id
+    AND pm.deleted_at IS NULL`
+
+// 保留已移除成员在原项目的角色。一个人先后以不同角色签到时仍只统计一次。
+const SIGNER_ROLE = 'COALESCE(pm.role, u.role)'
+const PERSON_ROLE = `IF(COUNT(DISTINCT ${SIGNER_ROLE}) > 1, 'multiple', MIN(${SIGNER_ROLE}))`
 
 /**
  * 考察统计（B-4.6）。
@@ -132,13 +138,13 @@ async function getStats(operator, query = {}, { paging } = {}) {
 
   const byPersonRows = await db.query(
     `SELECT vr.user_id,
-            u.real_name, u.nickname, u.role,
+            u.real_name, u.nickname, ${PERSON_ROLE} AS role,
             COUNT(*) AS visit_count,
             COALESCE(SUM(vr.is_abnormal = 1), 0) AS abnormal_count,
             COUNT(DISTINCT vr.project_id) AS project_count
        ${FROM}
       WHERE ${clause}
-      GROUP BY vr.user_id, u.real_name, u.nickname, u.role
+      GROUP BY vr.user_id, u.real_name, u.nickname
       ORDER BY visit_count DESC, vr.user_id ASC`,
     params
   )
@@ -152,7 +158,7 @@ async function getStats(operator, query = {}, { paging } = {}) {
     `SELECT vr.id, vr.checkin_at, vr.checkin_lat, vr.checkin_lng,
             vr.distance_m, vr.threshold_m, vr.is_abnormal, vr.abnormal_reason, vr.remark,
             vr.project_id, p.name AS project_name,
-            vr.user_id, u.real_name, u.nickname, u.phone, u.role
+            vr.user_id, u.real_name, u.nickname, u.phone, ${SIGNER_ROLE} AS role
        ${FROM}
       WHERE ${clause}
       ORDER BY vr.checkin_at DESC, vr.id DESC
@@ -241,7 +247,7 @@ async function exportStats(operator, query = {}, { generatedBy } = {}) {
   const rows = await db.query(
     `SELECT vr.id, vr.checkin_at, vr.distance_m, vr.threshold_m,
             vr.is_abnormal, vr.abnormal_reason, vr.remark, vr.project_id,
-            p.name AS project_name, u.real_name, u.nickname, u.phone, u.role
+            p.name AS project_name, u.real_name, u.nickname, u.phone, ${SIGNER_ROLE} AS role
        ${FROM}
       WHERE ${clause}
       ORDER BY vr.checkin_at DESC, vr.id DESC`,
@@ -340,12 +346,11 @@ async function buildWorkbook(rows, { generatedBy, range, summary }) {
 async function listSigners(operator) {
   const scope = dataScope.buildFilter(operator)
   const rows = await db.query(
-    `SELECT DISTINCT vr.user_id, u.real_name, u.nickname, u.phone, u.role
-       FROM visit_record vr
-       JOIN project p ON p.id = vr.project_id
-       JOIN user u ON u.id = vr.user_id
+    `SELECT vr.user_id, u.real_name, u.nickname, u.phone, ${PERSON_ROLE} AS role
+       ${FROM}
       WHERE vr.deleted_at IS NULL AND p.deleted_at IS NULL AND ${scope.clause}
-      ORDER BY u.role ASC, u.real_name ASC, u.nickname ASC`,
+      GROUP BY vr.user_id, u.real_name, u.nickname, u.phone
+      ORDER BY role ASC, u.real_name ASC, u.nickname ASC`,
     scope.params
   )
 

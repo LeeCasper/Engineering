@@ -1172,7 +1172,7 @@ const hasLedgerAccess = computed(() => isOwner.value || isForeman.value)
  */
 let supervisorRedirecting = false
 
-/** 缓存里所有项目的角色都相同（角色是账号级固定的），据此尽早判定 */
+/** 已加入的项目共用同一账号角色，先用缓存尽早判定 */
 function cachedAccountRole() {
   const cached = getCachedProjects()
   const items = ((cached && cached.groups) || []).flatMap((group) => group.items || [])
@@ -1479,7 +1479,7 @@ function showRoleHint() {
   uni.showModal({
     title: `我是${detail.value ? detail.value.myRoleLabel : ''}`,
     content:
-      '角色在管理员邀请时固定，工长 / 监理不能跨项目改变；这里只做展示，不能切换身份。',
+      '这里仅显示当前角色，不能自行切换。所有项目的成员关系均已解除且没有待确认邀请后，管理员可按新角色重新邀请您。',
     showCancel: false,
   })
 }
